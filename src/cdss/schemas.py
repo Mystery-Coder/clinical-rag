@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 from cdss.config import NOTICE
 
+MAX_TOP_K = 20
+
 
 class Passage(BaseModel):
     id: str
@@ -57,13 +59,23 @@ class Source(BaseModel):
     id: str
     title: str
     url: str
+    excerpt: str | None = None
+
+
+class MedicationCheck(BaseModel):
+    status: Literal["complete", "incomplete", "unavailable", "not_run"] = "not_run"
+    notes: list[str] = Field(default_factory=list)
 
 
 class ConsultResponse(BaseModel):
     notice: str = NOTICE
+    mode: Literal["llm", "extractive"] = "extractive"
+    evidence_status: Literal["supported", "no_relevant_evidence", "unsupported", "provider_error", "excerpts"] = "excerpts"
     recommendation: str
     claims: list[Claim]
     interactions: list[Interaction]
+    general_contraindications: list[Interaction] = Field(default_factory=list)
+    medication_check: MedicationCheck = Field(default_factory=MedicationCheck)
     sources: list[Source]
     patient: PatientCard | None = None
     graph_context: list[str] = Field(default_factory=list)
@@ -72,4 +84,4 @@ class ConsultResponse(BaseModel):
 class ConsultRequest(BaseModel):
     question: str | None = None
     subject_id: str | None = None
-    k: int = 5
+    k: int | None = Field(default=None, ge=1, le=MAX_TOP_K, strict=True)

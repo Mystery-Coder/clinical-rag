@@ -83,6 +83,12 @@
       return `<article class="${className || ""}"><h2>${title}</h2>${html}</article>`;
     }
 
+    function escapeText(value) {
+      const span = document.createElement("span");
+      span.textContent = value;
+      return span.innerHTML;
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       status.textContent = "Running retrieval, graph lookup, and the support check.";
@@ -106,11 +112,14 @@
       const claims = (payload.claims || []).map((claim) => {
         const cites = (claim.citation_ids || []).map((id) => `<span>${id}</span>`).join(" ");
         const flag = claim.flag ? ` <span class="flag">${claim.flag}</span>` : ` <span class="supported">supported</span>`;
-        return `<p class="claim">${claim.text} ${cites}${flag}</p>`;
+        return `<p class="claim">${escapeText(claim.text)} ${cites}${flag}</p>`;
       }).join("");
-      const interactions = (payload.interactions || []).length
-        ? `<ul>${payload.interactions.map((row) => `<li><strong>${row.drug_a} + ${row.drug_b}</strong> — ${row.relation}<br>${row.via}</li>`).join("")}</ul>`
-        : "<p>No drug pair or contraindication was returned for the matched nodes.</p>";
+      const findings = (rows) => `<ul>${rows.map((row) => `<li><strong>${escapeText(row.drug_a)} — ${escapeText(row.drug_b)}</strong><br>${escapeText(row.via)}</li>`).join("")}</ul>`;
+      const labels = { complete: "PrimeKG check completed", incomplete: "PrimeKG check incomplete", unavailable: "PrimeKG check unavailable", not_run: "PrimeKG check not run" };
+      const check = payload.medication_check || { status: "unavailable", notes: [] };
+      const interactions = `<p><strong>${labels[check.status]}</strong></p>${check.notes.map((note) => `<p>${escapeText(note)}</p>`).join("")}` +
+        (payload.interactions.length ? findings(payload.interactions) : check.status === "complete" ? "<p>No matches in the loaded PrimeKG slice.</p>" : "") +
+        (payload.general_contraindications?.length ? `<details><summary>General disease contraindications</summary><p>Not matched to chart medications.</p>${findings(payload.general_contraindications)}</details>` : "");
       const sources = `<ul>${(payload.sources || []).map((source) => `<li><a href="${source.url}">${source.id}</a> — ${source.title}</li>`).join("")}</ul>`;
       let patient = "";
       if (payload.patient) {
@@ -120,9 +129,9 @@
         patient = section("Patient context", `<p>Age ${card.age}, ${card.sex}, ${card.admission_type}. Admission ${card.hadm_id}.</p><p>Diagnoses: ${card.diagnoses.join("; ")}</p><p>Drugs: ${card.drugs.join("; ")}</p><p>Abnormal labs: ${(card.abnormal_labs || []).join("; ")}</p>${missed}`);
       }
       out.innerHTML = [
-        section("Recommendation", `<p>${(payload.recommendation || "").replaceAll("\n", "<br>")}</p>`),
-        section("Claims", claims || "<p>No claims.</p>"),
-        section("Drug interaction chain", interactions, "ix"),
+        section(payload.mode === "llm" ? "Suggested next steps" : "Evidence excerpts", `<p>${escapeText(payload.recommendation || "").replaceAll("\n", "<br>")}</p>`),
+        section(payload.mode === "llm" ? "Evidence check for drafted steps" : "Claims", claims || "<p>No claims.</p>"),
+        section("Chart medication check", interactions, "ix"),
         section("Sources", sources),
         patient
       ].join("");

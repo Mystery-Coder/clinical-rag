@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
-from cdss.schemas import Interaction
+from cdss.schemas import Interaction, MedicationCheck
 from cdss.textutil import norm_name
 
 _WORD = re.compile(r"[a-z0-9][a-z0-9+/\-]{3,}")
@@ -40,6 +42,11 @@ def _covered_by_longer(name: str, longer_names: list[str]) -> bool:
     )
 
 
+@lru_cache(maxsize=12000)
+def _term_pattern(name: str) -> re.Pattern:
+    return re.compile(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])")
+
+
 def match_diseases(titles: list[str], disease_names: list[str], limit: int = 20) -> list[str]:
     ordered = sorted(disease_names, key=len, reverse=True)
     hits: list[str] = []
@@ -52,7 +59,7 @@ def match_diseases(titles: list[str], disease_names: list[str], limit: int = 20)
         for name in ordered:
             if len(name) < 5 or name in _GENERIC_DISEASES:
                 continue
-            if re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", text) and name not in hits:
+            if _term_pattern(name).search(text) and name not in hits:
                 hits.append(name)
             if len(hits) >= limit:
                 break
@@ -78,7 +85,7 @@ def match_drugs(drugs: list[str], drug_names: list[str]) -> tuple[list[str], lis
             found = text
         else:
             for name in ordered:
-                if re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", text):
+                if _term_pattern(name).search(text):
                     found = name
                     break
         if found and found not in matched:
@@ -106,48 +113,82 @@ class GraphClient:
         try:
             from neo4j import GraphDatabase
 
-            driver = GraphDatabase.driver(self.uri, auth=(self.user, self.password))
-            driver.verify_connectivity()
-            driver.close()
+            with GraphDatabase.driver(self.uri, auth=(self.user, self.password), connection_timeout=3) as driver:
+                driver.verify_connectivity()
             return True
         except Exception:
             return False
 
-    def subgraph(self, disease_terms: list[str], drug_terms: list[str]) -> tuple[list[str], list[Interaction], list[str]]:
+    def subgraph(self, disease_terms: list[str], drug_terms: list[str]) -> GraphResult:
         diseases = match_diseases(disease_terms, self._names.get("Disease", []))
         drugs, missed = match_drugs(drug_terms, self._names.get("Drug", []))
+        no_meds = MedicationCheck(notes=["No chart medications were supplied."])
         if not diseases and not drugs:
-            return [], [], missed
+            check = MedicationCheck(status="incomplete", notes=["No chart medications matched PrimeKG."]) if drug_terms else no_meds
+            return GraphResult([], [], [], missed, check)
         if not self.available():
-            return [], [], missed
+            check = MedicationCheck(status="unavailable", notes=["Neo4j is unavailable."]) if drug_terms else no_meds
+            return GraphResult([], [], [], missed, check)
         from neo4j import GraphDatabase
+        from neo4j.exceptions import DriverError, Neo4jError
 
         driver = GraphDatabase.driver(self.uri, auth=(self.user, self.password))
         lines: list[str] = []
         interactions: list[Interaction] = []
+        general: list[Interaction] = []
+        notes = []
+        if missed:
+            notes.append(f"{len(missed)} chart medication name(s) did not match PrimeKG.")
+        if drug_terms and not diseases:
+            notes.append("No chart diagnoses matched PrimeKG for contraindication lookup.")
+        elif drug_terms:
+            uncovered = sum(
+                not any(_term_pattern(name).search(norm_name(term)) for name in diseases)
+                for term in disease_terms
+            )
+            if uncovered:
+                notes.append(f"{uncovered} chart diagnosis name(s) were not matched for contraindication lookup.")
         try:
             with driver.session() as session:
+                if drug_terms:
+                    counts = {kind: session.run(
+                        f"MATCH ()-[:{kind}]->() RETURN count(*) AS n"
+                    ).single()["n"] for kind in ("DRUG_DRUG", "CONTRAINDICATION")}
+                    summary_path = self.primekg_dir / "summary.json"
+                    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
+                    expected = summary.get("relationship_counts", {})
+                    if any(count < expected.get(kind, 1) for kind, count in counts.items()):
+                        notes.append("Neo4j is missing medication relationships from the PrimeKG slice.")
+                symptoms = session.run(
+                    """MATCH (d:Disease)-[:HAS_SYMPTOM]->(ph:Phenotype)
+                       WHERE d.name_norm IN $diseases RETURN d.name AS disease, ph.name AS symptom LIMIT 30""",
+                    diseases=diseases,
+                )
+                for row in symptoms:
+                    lines.append(f"{row['disease']} -[:HAS_SYMPTOM]-> {row['symptom']}")
                 rows = session.run(
                     """
                     UNWIND $diseases AS name
                     MATCH (d:Disease {name_norm: name})
-                    OPTIONAL MATCH (d)-[:HAS_SYMPTOM]->(ph:Phenotype)
-                    OPTIONAL MATCH (drug:Drug)-[rel:INDICATION|CONTRAINDICATION]->(d)
-                    RETURN d.name AS disease, ph.name AS symptom, drug.name AS drug,
+                    MATCH (drug:Drug)-[rel:INDICATION|CONTRAINDICATION]->(d)
+                    RETURN DISTINCT d.name AS disease, drug.name AS drug, drug.name_norm IN $drugs AS chart_drug,
                            type(rel) AS rel_type, rel.display_relation AS rel_label
-                    LIMIT 80
+                    ORDER BY chart_drug DESC, rel_type, disease, drug
+                    LIMIT 81
                     """,
                     diseases=diseases,
+                    drugs=drugs,
                 )
-                for row in rows:
-                    if row["symptom"]:
-                        lines.append(f"{row['disease']} -[:HAS_SYMPTOM]-> {row['symptom']}")
+                disease_rows = list(rows)
+                if len(disease_rows) > 80 and disease_rows[80]["chart_drug"]:
+                    notes.append("Some chart-related disease findings exceeded the display limit.")
+                for row in disease_rows[:80]:
                     if row["drug"] and row["rel_type"]:
                         label = row["rel_label"] or row["rel_type"]
                         via = f"{row['drug']} -[:{row['rel_type']}]-> {row['disease']}"
                         lines.append(via)
                         if row["rel_type"] == "CONTRAINDICATION":
-                            interactions.append(
+                            (interactions if row["chart_drug"] else general).append(
                                 Interaction(
                                     drug_a=row["drug"],
                                     drug_b=row["disease"],
@@ -163,12 +204,16 @@ class GraphClient:
                         WITH left, right WHERE left < right
                         MATCH (a:Drug {name_norm: left})-[rel:DRUG_DRUG]-(b:Drug {name_norm: right})
                         RETURN a.name AS drug_a, b.name AS drug_b, rel.display_relation AS rel_label
-                        LIMIT 40
+                        ORDER BY drug_a, drug_b
+                        LIMIT 41
                         """,
                         drugs=drugs,
                     )
+                    pair_rows = list(pairs)
+                    if len(pair_rows) > 40:
+                        notes.append("Some chart medication pairs exceeded the display limit.")
                     seen: set[tuple[str, str]] = set()
-                    for row in pairs:
+                    for row in pair_rows[:40]:
                         key = tuple(sorted((row["drug_a"], row["drug_b"])))
                         if key in seen:
                             continue
@@ -184,7 +229,20 @@ class GraphClient:
                                 via=via,
                             )
                         )
+        except (DriverError, Neo4jError):
+            check = MedicationCheck(status="unavailable", notes=["Neo4j could not complete the lookup."]) if drug_terms else no_meds
+            return GraphResult([], [], [], missed, check)
         finally:
             driver.close()
         unique_lines = list(dict.fromkeys(lines))
-        return unique_lines, interactions, missed
+        check = MedicationCheck(status="incomplete" if notes else "complete", notes=notes) if drug_terms else no_meds
+        return GraphResult(unique_lines, interactions, general, missed, check)
+
+
+@dataclass
+class GraphResult:
+    lines: list[str]
+    interactions: list[Interaction]
+    general_contraindications: list[Interaction]
+    unmatched_drugs: list[str]
+    medication_check: MedicationCheck
