@@ -46,13 +46,21 @@ export interface Source {
   id: string;
   title: string;
   url: string;
+  excerpt?: string | null;
 }
 
 export interface ConsultResponse {
+  mode: "llm" | "extractive";
+  evidence_status: "supported" | "no_relevant_evidence" | "unsupported" | "provider_error" | "excerpts";
   notice: string;
   recommendation: string;
   claims: Claim[];
   interactions: Interaction[];
+  general_contraindications: Interaction[];
+  medication_check: {
+    status: "complete" | "incomplete" | "unavailable" | "not_run";
+    notes: string[];
+  };
   sources: Source[];
   patient: PatientCard | null;
   graph_context: string[];

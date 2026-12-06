@@ -38,10 +38,30 @@ python scripts/ask.py --subject-id 10000032
 python scripts/eval_pubmedqa.py
 ```
 
-`ingest_pubmed.py` keeps about 5,000 abstracts that mention the demo diagnoses. It streams MedRAG PubMed and does not download the 23.9 million snippet corpus.
+`ingest_pubmed.py` defaults to the checked-in corpus: the excerpt for the rehearsed case in `data/pubmed_demo.jsonl` followed by `data/pubmed_5000.jsonl`, in file order. It takes up to `PASSAGE_CAP` passages (500 by default). To use the diagnosis-filtered MedRAG stream instead, run `python scripts/ingest_pubmed.py --source stream --cap 5000`; it uses local `data/pubmed/chunk/` files if present and does not download the full corpus. Rebuild the index after changing the corpus.
 
 `load_graph.py` downloads PrimeKG nodes and edges, writes the clinical slice, and loads Neo4j when `NEO4J_PASSWORD` is set.
 
 `ingest_nice.py` needs `NICE_API_KEY`. `ingest_statpearls.py` reads `data/statpearls/chunk/*.jsonl` or `data/statpearls/raw/*.txt`. Rebuild the index after either one.
 
-Without `LLM_API_KEY`, the draft quotes retrieved sentences and still runs the NLI check. With a key, an OpenAI-compatible chat model writes the draft and splits the claims.
+## Enable clinician next-step suggestions
+
+In your local `.env`, set `LLM_API_KEY`, `LLM_BASE_URL` (the provider's OpenAI-compatible API URL), and `LLM_MODEL` (the provider's model ID). Restart FastAPI and run a demo consult through the browser or `python scripts/ask.py`. The browser should show **Suggested next steps** with numbered, cited suggestions. The model receives the question and demo chart summary along with retrieved context.
+
+Each suggestion is checked against the specific literature passage it cites. Unverified suggestions appear only in the evidence-check panel. If no suggestions pass, the UI reports that the retrieved literature did not support any. With no API key, the browser shows **Evidence excerpts** instead.
+
+For typed questions, dense retrieval is followed by a conservative terminology-overlap filter. If no passage passes, the app returns **No relevant evidence found** without calling the LLM. This filter can miss relevant passages written with different terminology; it is not a clinical relevance score.
+
+Selecting a patient does not prefill a question. For a chart-only consult, retrieval searches the first three diagnoses separately. Use **Focus on …** to ask about one diagnosis, or **Load example** to load the verified question and demo chart together.
+
+### Rehearse the demo consult
+
+If Neo4j needs to be populated, run `python scripts/load_graph.py --from-slice` to import the bundled clinical slice.
+
+1. Start FastAPI and Next.js. For OpenRouter use `LLM_BASE_URL=https://openrouter.ai/api/v1` and `LLM_MODEL=openai/gpt-4o-mini` with your key.
+2. Select MIMIC demo subject `10000032` and ask: **Which hemodynamic measures did the systematic review report when evaluating response to pulmonary arterial hypertension therapy in moderate to severe portopulmonary hypertension?** This is a literature question alongside a demo chart, not an assertion that the patient has that diagnosis.
+3. Follow a suggestion's citation to the evidence panel. Expand **Show supporting passage** and check the measures against PubMed PMID `36467076`.
+4. Open **Chart medication check** and look for the morphine–trazodone graph edge. The expected status is **PrimeKG check incomplete** because some chart medication names are unmatched. General disease contraindications appear separately.
+5. Time the run on the presentation machine and save a successful result as a backup. The first consult initializes the local models; the backend reuses them on subsequent requests.
+
+Run `python scripts/eval_consults.py --url http://127.0.0.1:3000/api/consult` for a live smoke evaluation of the demo, weak-coverage, and out-of-scope cases. It checks citation provenance, whether suggestions were withheld, and the demo medication result. The three cases are a regression check for the presentation, not a benchmark of clinical accuracy. `scripts/eval_pubmedqa.py` remains the separate retrieval/NLI benchmark.

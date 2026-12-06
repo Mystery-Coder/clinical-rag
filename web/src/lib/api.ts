@@ -18,7 +18,7 @@ export async function fetchFromApi(path: string, init?: RequestInit & { timeoutM
     });
 
     const text = await res.text();
-    let data: any = null;
+    let data: unknown = null;
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
@@ -26,15 +26,16 @@ export async function fetchFromApi(path: string, init?: RequestInit & { timeoutM
     }
 
     if (!res.ok) {
-      return NextResponse.json({ detail: data?.detail || data || res.statusText }, { status: res.status });
+      const detail = data && typeof data === "object" && "detail" in data ? data.detail : data;
+      return NextResponse.json({ detail: typeof detail === "string" ? detail : res.statusText }, { status: res.status });
     }
 
     return NextResponse.json(data, { status: res.status });
-  } catch (err: any) {
-    if (err?.name === "AbortError") {
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
       return NextResponse.json({ detail: "Request timed out" }, { status: 504 });
     }
-    return NextResponse.json({ detail: err?.message || "Upstream error" }, { status: 502 });
+    return NextResponse.json({ detail: err instanceof Error ? err.message : "Upstream error" }, { status: 502 });
   } finally {
     clearTimeout(id);
   }

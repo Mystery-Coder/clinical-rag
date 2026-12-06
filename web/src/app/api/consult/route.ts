@@ -9,8 +9,8 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify(body),
       timeoutMs: 180000,
     });
-  } catch (err: any) {
-    return new Response(JSON.stringify({ detail: err?.message || "Invalid request" }), {
+  } catch (err) {
+    return new Response(JSON.stringify({ detail: err instanceof Error ? err.message : "Invalid request" }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
     });
