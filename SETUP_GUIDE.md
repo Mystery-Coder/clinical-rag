@@ -128,19 +128,19 @@ If the index or graph isn't built:
 # Activate venv first
 source .venv/Scripts/activate  # Windows Git Bash
 
-# Ingest PubMed passages filtered by MIMIC diagnoses
+# Ingest the checked-in PubMed corpus (500 passages by default)
 python scripts/ingest_pubmed.py
 
 # Build FAISS index with MedCPT embeddings
 python scripts/build_index.py
 
-# Download PrimeKG, filter to clinical slice, and load into Neo4j
-python scripts/load_graph.py
+# Verify all four relationship types; import the bundled slice if needed
+python scripts/load_graph.py --ensure
 ```
 
 **Note:**
 
-- `load_graph.py` will download PrimeKG files if missing (can take a few minutes)
+- `load_graph.py --ensure` uses the bundled graph when present. Run `load_graph.py` without flags to regenerate it from upstream files.
 - Loading into Neo4j will take several minutes for ~200k drug-drug edges
 - If Neo4j password isn't set, it will skip Neo4j loading but save the filtered data to disk
 
@@ -232,5 +232,5 @@ curl -X POST http://127.0.0.1:8000/consult \
 
 - **Without LLM API key**: Uses extractive drafting from retrieved passages
 - **Without Neo4j**: Graph context and interactions won't appear, but core RAG still works
-- **MIMIC data required**: For patient cards and diagnosis-based PubMed filtering
+- **MIMIC data required**: For patient cards and optional diagnosis-based PubMed filtering (`ingest_pubmed.py --source stream`)
 - **All data stays local**: No external calls except optional LLM API and PrimeKG/NICE downloads

@@ -33,6 +33,21 @@ _EDGE_TYPE = {
 DRUG_DRUG_CAP = 200_000
 
 
+def expected_graph_counts(clinical_dir: Path) -> dict[str, int]:
+    summary = json.loads((clinical_dir / "summary.json").read_text(encoding="utf-8"))
+    return summary["relationship_counts"]
+
+
+def database_graph_counts(uri: str, user: str, password: str, kinds: dict[str, int]) -> dict[str, int]:
+    from neo4j import GraphDatabase
+
+    with GraphDatabase.driver(uri, auth=(user, password), connection_timeout=5) as driver:
+        with driver.session() as session:
+            return {kind: session.run(
+                "MATCH ()-[r]->() WHERE type(r) = $kind RETURN count(*) AS n", kind=kind,
+            ).single(strict=True)["n"] for kind in kinds}
+
+
 def _download(url: str, dest: Path) -> None:
     if dest.exists() and dest.stat().st_size > 0:
         return
@@ -148,6 +163,10 @@ def filter_primekg(nodes_path: Path, edges_path: Path, dest: Path) -> dict:
     summary = {
         "nodes": len(kept_nodes),
         "clinical_edges": len(clinical),
+        "relationship_counts": {
+            kind: len({(edge["src"], edge["dst"]) for edge in clinical if edge["type"] == kind})
+            for kind in ("HAS_SYMPTOM", "INDICATION", "CONTRAINDICATION")
+        } | {"DRUG_DRUG": len(drug_drug)},
         "drug_drug_edges": len(drug_drug),
         "drug_drug_capped": len(drug_drug) >= DRUG_DRUG_CAP,
     }
@@ -177,18 +196,21 @@ def load_into_neo4j(clinical_dir: Path, uri: str, user: str, password: str) -> N
                     )
             for label in ("Disease", "Drug"):
                 session.run(f"CREATE INDEX {label.lower()}_name IF NOT EXISTS FOR (n:{label}) ON (n.name_norm)")
-            for edge_type in ("INDICATION", "CONTRAINDICATION", "HAS_SYMPTOM", "DRUG_DRUG"):
+            for edge_type, src_label, dst_label in (
+                ("INDICATION", "Drug", "Disease"), ("CONTRAINDICATION", "Drug", "Disease"),
+                ("HAS_SYMPTOM", "Disease", "Phenotype"), ("DRUG_DRUG", "Drug", "Drug"),
+            ):
                 batch = [edge for edge in edges if edge["type"] == edge_type]
                 for start in range(0, len(batch), 1000):
                     session.run(
                         f"""
                         UNWIND $rows AS row
-                        MATCH (a {{node_index: row.src}})
-                        MATCH (b {{node_index: row.dst}})
+                        MATCH (a:{src_label} {{node_index: row.src}})
+                        MATCH (b:{dst_label} {{node_index: row.dst}})
                         MERGE (a)-[r:{edge_type}]->(b)
                         SET r.display_relation = row.display_relation
                         """,
                         rows=batch[start : start + 1000],
-                    )
+                    ).consume()
     finally:
         driver.close()

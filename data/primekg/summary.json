@@ -1,6 +1,12 @@
 {
   "nodes": 19385,
   "clinical_edges": 380760,
+  "relationship_counts": {
+    "HAS_SYMPTOM": 150317,
+    "INDICATION": 9388,
+    "CONTRAINDICATION": 30675,
+    "DRUG_DRUG": 200000
+  },
   "drug_drug_edges": 200000,
   "drug_drug_capped": true
 }
