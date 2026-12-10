@@ -13,6 +13,17 @@ from cdss.pipeline import consult
 from cdss.schemas import MedicationCheck, Passage, PatientCard
 
 
+class StartupTest(unittest.TestCase):
+    def test_health_is_available_after_both_models_warm_up(self):
+        with patch("cdss.pipeline._encoder") as encoder, patch("cdss.pipeline._verifier") as verifier:
+            with TestClient(app) as client:
+                encoder.return_value.encode_query.assert_called_once()
+                verifier.return_value.label.assert_called_once()
+                response = client.get("/health")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"status": "ok"})
+
+
 class LLMConsultTest(unittest.TestCase):
     def mock(self, target):
         patcher = patch(target)

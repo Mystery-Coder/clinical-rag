@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -9,11 +11,27 @@ from fastapi.responses import FileResponse
 
 from cdss.config import get_settings
 from cdss.patient.mimic import list_patients
-from cdss.pipeline import MissingIndex, MissingPatient, consult
+from cdss.pipeline import MissingIndex, MissingPatient, consult, warm_models
 from cdss.schemas import ConsultRequest
 
-app = FastAPI(title="Clinical decision support")
+logger = logging.getLogger("uvicorn.error")
 _PAGE = Path(__file__).resolve().parents[2] / "static" / "index.html"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("Warming up the MedCPT query encoder and DeBERTa verifier...")
+    warm_models()
+    logger.info("Local models ready.")
+    yield
+
+
+app = FastAPI(title="Clinical decision support", lifespan=lifespan)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
 
 
 @app.get("/")

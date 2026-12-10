@@ -27,6 +27,11 @@ def _verifier():
     return NLI()
 
 
+def warm_models() -> None:
+    _encoder().encode_query("Evidence for a clinical question")
+    _verifier().label("The study reported its results.", "The study reported results.")
+
+
 class MissingIndex(FileNotFoundError):
     pass
 
