@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
 from cdss.schemas import Passage
 from cdss.textutil import citation_token, split_sentences
+
+if TYPE_CHECKING:
+    from openai import OpenAI
+
+
+def create_client(base_url: str, api_key: str) -> OpenAI:
+    from openai import OpenAI
+
+    return OpenAI(base_url=base_url, api_key=api_key, timeout=30, max_retries=0)
 
 
 class DraftStep(BaseModel):
@@ -54,12 +64,25 @@ def draft_steps(
     base_url: str,
     api_key: str,
     model: str,
+    *,
+    client: OpenAI | None = None,
 ) -> StepDraft:
     if not passages:
         return StepDraft(steps=[])
-    from openai import OpenAI
+    if client is None:
+        with create_client(base_url, api_key) as client:
+            return _request_steps(question, passages, graph_lines, patient_lines, model, client)
+    return _request_steps(question, passages, graph_lines, patient_lines, model, client)
 
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=30, max_retries=0)
+
+def _request_steps(
+    question: str,
+    passages: list[Passage],
+    graph_lines: list[str],
+    patient_lines: list[str],
+    model: str,
+    client: OpenAI,
+) -> StepDraft:
     response = client.chat.completions.create(
         model=model,
         temperature=0,

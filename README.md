@@ -44,6 +44,8 @@ python scripts/eval_pubmedqa.py
 
 `ingest_nice.py` needs `NICE_API_KEY`. `ingest_statpearls.py` reads `data/statpearls/chunk/*.jsonl` or `data/statpearls/raw/*.txt`. Rebuild the index after either one.
 
+At startup, FastAPI loads the FAISS index, passage metadata, and PrimeKG names, and initializes the Neo4j and LLM clients when configured. The clients connect when first used. Stop FastAPI before rebuilding the index, then restart it to load the new files. Restart it after regenerating the PrimeKG slice as well so it reloads the graph names.
+
 ## Enable clinician next-step suggestions
 
 In your local `.env`, set `LLM_API_KEY`, `LLM_BASE_URL` (the provider's OpenAI-compatible API URL), and `LLM_MODEL` (the provider's model ID). Restart FastAPI and run a demo consult through the browser or `python scripts/ask.py`. The browser should show **Suggested next steps** with numbered, cited suggestions. The model receives the question and demo chart summary along with retrieved context.

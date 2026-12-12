@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
+from typing import TYPE_CHECKING
 
 from cdss.schemas import Interaction, MedicationCheck
 from cdss.textutil import norm_name
+
+if TYPE_CHECKING:
+    from neo4j import Driver
+
+logger = logging.getLogger("uvicorn.error")
 
 _WORD = re.compile(r"[a-z0-9][a-z0-9+/\-]{3,}")
 _GENERIC_DISEASES = {
@@ -106,18 +114,29 @@ class GraphClient:
         self.password = password
         self.primekg_dir = primekg_dir
         self._names = _names(primekg_dir)
+        self._driver = None
+        self._driver_lock = Lock()
 
-    def available(self) -> bool:
-        if not self.password:
-            return False
-        try:
-            from neo4j import GraphDatabase
+    def initialize_driver(self) -> None:
+        if self.password:
+            self._get_driver()
 
-            with GraphDatabase.driver(self.uri, auth=(self.user, self.password), connection_timeout=3) as driver:
-                driver.verify_connectivity()
-            return True
-        except Exception:
-            return False
+    def _get_driver(self) -> Driver:
+        from neo4j import GraphDatabase
+
+        with self._driver_lock:
+            if self._driver is None:
+                self._driver = GraphDatabase.driver(
+                    self.uri, auth=(self.user, self.password), connection_timeout=3,
+                )
+                logger.info("Neo4j driver initialized.")
+            return self._driver
+
+    def close(self) -> None:
+        with self._driver_lock:
+            if self._driver is not None:
+                self._driver.close()
+                self._driver = None
 
     def subgraph(self, disease_terms: list[str], drug_terms: list[str]) -> GraphResult:
         diseases = match_diseases(disease_terms, self._names.get("Disease", []))
@@ -126,13 +145,11 @@ class GraphClient:
         if not diseases and not drugs:
             check = MedicationCheck(status="incomplete", notes=["No chart medications matched PrimeKG."]) if drug_terms else no_meds
             return GraphResult([], [], [], missed, check)
-        if not self.available():
+        if not self.password:
             check = MedicationCheck(status="unavailable", notes=["Neo4j is unavailable."]) if drug_terms else no_meds
             return GraphResult([], [], [], missed, check)
-        from neo4j import GraphDatabase
         from neo4j.exceptions import DriverError, Neo4jError
 
-        driver = GraphDatabase.driver(self.uri, auth=(self.user, self.password))
         lines: list[str] = []
         interactions: list[Interaction] = []
         general: list[Interaction] = []
@@ -149,7 +166,7 @@ class GraphClient:
             if uncovered:
                 notes.append(f"{uncovered} chart diagnosis name(s) were not matched for contraindication lookup.")
         try:
-            with driver.session() as session:
+            with self._get_driver().session() as session:
                 if drug_terms:
                     counts = {kind: session.run(
                         f"MATCH ()-[:{kind}]->() RETURN count(*) AS n"
@@ -232,8 +249,6 @@ class GraphClient:
         except (DriverError, Neo4jError):
             check = MedicationCheck(status="unavailable", notes=["Neo4j could not complete the lookup."]) if drug_terms else no_meds
             return GraphResult([], [], [], missed, check)
-        finally:
-            driver.close()
         unique_lines = list(dict.fromkeys(lines))
         check = MedicationCheck(status="incomplete" if notes else "complete", notes=notes) if drug_terms else no_meds
         return GraphResult(unique_lines, interactions, general, missed, check)

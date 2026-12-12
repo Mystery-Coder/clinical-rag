@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
+from contextlib import ExitStack
 from functools import lru_cache
+from threading import Lock
+from typing import TYPE_CHECKING
+
 from cdss.config import FLAG, Settings, get_settings
-from cdss.generate.llm import draft_steps, extractive_draft
+from cdss.generate.llm import create_client, draft_steps, extractive_draft
 from cdss.graph.query import GraphClient, query_terms
 from cdss.guardrail.claims import recommendation_from_claims, split_claims, verify_claims
 from cdss.guardrail.nli import NLI
@@ -13,6 +19,11 @@ from cdss.index.store import FaissStore
 from cdss.patient.mimic import build_card
 from cdss.schemas import MAX_TOP_K, Claim, ConsultResponse, Passage, PatientCard, Source
 from cdss.textutil import citation_token
+
+if TYPE_CHECKING:
+    from openai import OpenAI
+
+logger = logging.getLogger("uvicorn.error")
 
 
 @lru_cache(maxsize=1)
@@ -38,6 +49,64 @@ class MissingIndex(FileNotFoundError):
 
 class MissingPatient(KeyError):
     pass
+
+
+class ConsultResources:
+    """Share read-only retrieval and client pools across consults."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._lock = Lock()
+        self._cleanup = ExitStack()
+        self._store = None
+        self._graph = None
+        self._llm = None
+
+    def __enter__(self) -> ConsultResources:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._cleanup.close()
+
+    def warm(self) -> None:
+        initializers: list[tuple[str, Callable[[], object]]] = [
+            ("FAISS", self.store),
+            ("PrimeKG/Neo4j", lambda: self.graph().initialize_driver()),
+        ]
+        if self.settings.llm_api_key:
+            initializers.append(("LLM client", self.llm))
+
+        for name, initialize in initializers:
+            try:
+                initialize()
+            except Exception as exc:
+                logger.warning("%s initialization failed (%s); will retry when needed.", name, type(exc).__name__)
+
+    def store(self) -> FaissStore:
+        with self._lock:
+            if self._store is None:
+                self._store = FaissStore(self.settings.index_dir)
+                logger.info("FAISS index and passage metadata loaded (%s passages).", self._store.index.ntotal)
+            return self._store
+
+    def graph(self) -> GraphClient:
+        with self._lock:
+            if self._graph is None:
+                settings = self.settings
+                self._graph = GraphClient(
+                    settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password, settings.primekg_dir,
+                )
+                self._cleanup.callback(self._graph.close)
+                logger.info("PrimeKG lookup initialized.")
+            return self._graph
+
+    def llm(self) -> OpenAI:
+        with self._lock:
+            if self._llm is None:
+                self._llm = create_client(self.settings.llm_base_url, self.settings.llm_api_key)
+                self._cleanup.callback(self._llm.close)
+                logger.info("LLM client initialized.")
+            return self._llm
 
 
 def _patient_lines(card: PatientCard) -> list[str]:
@@ -67,7 +136,17 @@ def consult(
     k: int | None = None,
     settings: Settings | None = None,
 ) -> ConsultResponse:
-    settings = settings or get_settings()
+    with ConsultResources(settings or get_settings()) as resources:
+        return consult_with_resources(resources, question, subject_id, k)
+
+
+def consult_with_resources(
+    resources: ConsultResources,
+    question: str | None = None,
+    subject_id: str | None = None,
+    k: int | None = None,
+) -> ConsultResponse:
+    settings = resources.settings
     k = settings.top_k if k is None else k
     if not 1 <= k <= MAX_TOP_K:
         raise ValueError(f"k must be between 1 and {MAX_TOP_K}.")
@@ -88,7 +167,7 @@ def consult(
         raise ValueError("The patient card has no diagnoses and no question was given.")
 
     try:
-        store = FaissStore(settings.index_dir)
+        store = resources.store()
     except FileNotFoundError as exc:
         raise MissingIndex(str(exc)) from exc
 
@@ -113,8 +192,7 @@ def consult(
 
     disease_terms = list(patient.diagnoses) if patient else [query, *query_terms(query)]
     drug_terms = list(patient.drugs) if patient else []
-    graph = GraphClient(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password, settings.primekg_dir)
-    graph_result = graph.subgraph(disease_terms, drug_terms)
+    graph_result = resources.graph().subgraph(disease_terms, drug_terms)
     if patient is not None:
         patient = patient.model_copy(update={"unmatched_drugs": graph_result.unmatched_drugs})
 
@@ -125,7 +203,7 @@ def consult(
     elif settings.llm_api_key:
         claims, sources, recommendation, evidence_status = _llm_recommendation(
             (question or "").strip() or "What next steps are supported for this admission?",
-            passages, graph_result.lines, _patient_lines(patient) if patient else [], settings,
+            passages, graph_result.lines, _patient_lines(patient) if patient else [], resources,
         )
     else:
         evidence_status = "excerpts"
@@ -152,15 +230,19 @@ def consult(
 
 
 def _llm_recommendation(
-    question: str, passages: list[Passage], graph_lines: list[str], patient_lines: list[str], settings: Settings,
+    question: str, passages: list[Passage], graph_lines: list[str], patient_lines: list[str],
+    resources: ConsultResources,
 ):
+    settings = resources.settings
     sources = [
         Source(id=f"E{i}", title=f"{p.title} ({citation_token(p.id, p.source, p.pmid)})", url=p.url, excerpt=p.content)
         for i, p in enumerate(passages, 1)
     ]
     try:
-        draft = draft_steps(question, passages, graph_lines, patient_lines,
-                            settings.llm_base_url, settings.llm_api_key, settings.llm_model)
+        draft = draft_steps(
+            question, passages, graph_lines, patient_lines,
+            settings.llm_base_url, settings.llm_api_key, settings.llm_model, client=resources.llm(),
+        )
     except Exception:
         return [], sources, "The language model could not produce suggestions. Review the retrieved sources or retry.", "provider_error"
 

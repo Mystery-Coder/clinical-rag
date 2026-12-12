@@ -2,23 +2,25 @@ import json
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
+from neo4j.exceptions import ServiceUnavailable
 
 from cdss.api import app
 from cdss.config import get_settings
 from cdss.graph.query import GraphClient, GraphResult
-from cdss.pipeline import consult
+from cdss.pipeline import ConsultResources, consult
 from cdss.schemas import MedicationCheck, Passage, PatientCard
 
 
 class StartupTest(unittest.TestCase):
     def test_health_is_available_after_both_models_warm_up(self):
         with patch("cdss.pipeline._encoder") as encoder, patch("cdss.pipeline._verifier") as verifier:
-            with TestClient(app) as client:
+            with patch.object(ConsultResources, "warm") as warm, TestClient(app) as client:
                 encoder.return_value.encode_query.assert_called_once()
                 verifier.return_value.label.assert_called_once()
+                warm.assert_called_once()
                 response = client.get("/health")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), {"status": "ok"})
@@ -41,12 +43,12 @@ class LLMConsultTest(unittest.TestCase):
         self.store = self.mock("cdss.pipeline.FaissStore")
         self.store.return_value.search.return_value = [(passage, 1.0) for passage in self.passages]
         self.mock("cdss.pipeline._encoder")
-        graph = self.mock("cdss.pipeline.GraphClient")
-        graph.return_value.subgraph.return_value = GraphResult([], [], [], [], MedicationCheck())
+        self.graph = self.mock("cdss.pipeline.GraphClient")
+        self.graph.return_value.subgraph.return_value = GraphResult([], [], [], [], MedicationCheck())
         nli = self.mock("cdss.pipeline._verifier")
         nli.return_value.label.return_value = "neutral"
-        client = self.mock("openai.OpenAI")
-        self.create = client.return_value.chat.completions.create
+        self.llm = self.mock("openai.OpenAI")
+        self.create = self.llm.return_value.chat.completions.create
 
     def respond(self, raw):
         self.create.return_value = SimpleNamespace(choices=[SimpleNamespace(
@@ -81,6 +83,41 @@ class LLMConsultTest(unittest.TestCase):
         result = consult("Trial report", settings=self.settings)
         self.assertIn("No relevant evidence found", result.recommendation)
         self.create.assert_not_called()
+
+    def test_running_api_reuses_resources_and_closes_clients_on_shutdown(self):
+        self.respond('{"steps": []}')
+        self.mock("cdss.api.warm_models")
+        self.mock("cdss.api.get_settings").return_value = self.settings
+        with TestClient(app) as client:
+            self.store.assert_called_once()
+            self.graph.return_value.initialize_driver.assert_called_once()
+            self.llm.assert_called_once()
+            self.create.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(client.post("/consult", json={"question": "Trial report"}).status_code, 200)
+            self.store.assert_called_once()
+            self.assertEqual(self.store.return_value.search.call_count, 2)
+            self.graph.assert_called_once()
+            self.llm.assert_called_once()
+            self.assertEqual(self.create.call_count, 2)
+            self.graph.return_value.close.assert_not_called()
+            self.llm.return_value.close.assert_not_called()
+        self.graph.return_value.close.assert_called_once()
+        self.llm.return_value.close.assert_called_once()
+
+    def test_missing_index_can_be_loaded_after_startup(self):
+        self.respond('{"steps": []}')
+        self.mock("cdss.api.warm_models")
+        self.mock("cdss.api.get_settings").return_value = self.settings
+        self.store.side_effect = [
+            FileNotFoundError("Build the index first."),
+            FileNotFoundError("Build the index first."),
+            self.store.return_value,
+        ]
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/health").status_code, 200)
+            self.assertEqual(client.post("/consult", json={"question": "Trial report"}).status_code, 503)
+            self.assertEqual(client.post("/consult", json={"question": "Trial report"}).status_code, 200)
 
     def test_invalid_provider_output_and_no_key(self):
         self.respond("Not valid JSON")
@@ -138,3 +175,25 @@ class MedicationCheckTest(unittest.TestCase):
         self.assertEqual(graph.subgraph([], ["heparin"]).medication_check.status, "unavailable")
         self.assertEqual(graph.subgraph([], ["unrecognized-test-name"]).medication_check.status, "incomplete")
         self.assertEqual(graph.subgraph([], []).medication_check.status, "not_run")
+
+    def test_driver_is_reused_with_fresh_sessions_after_an_outage(self):
+        settings = get_settings()
+        graph = GraphClient(settings.neo4j_uri, settings.neo4j_user, "test", settings.primekg_dir)
+        graph._names = {"Disease": ["trial diagnosis"], "Drug": ["test medication"]}
+        failed, recovered = MagicMock(), MagicMock()
+        failed.__enter__.return_value.run.side_effect = ServiceUnavailable("offline")
+        recovered.__enter__.return_value.run.return_value.single.return_value = {"n": 0}
+        with patch("neo4j.GraphDatabase.driver") as create_driver:
+            driver = create_driver.return_value
+            driver.session.side_effect = [failed, recovered]
+            try:
+                self.assertEqual(graph.subgraph(["trial diagnosis"], ["test medication"]).medication_check.status, "unavailable")
+                self.assertEqual(graph.subgraph(["trial diagnosis"], ["test medication"]).medication_check.status, "incomplete")
+                create_driver.assert_called_once()
+                self.assertEqual(driver.session.call_count, 2)
+                failed.__exit__.assert_called_once()
+                recovered.__exit__.assert_called_once()
+                driver.verify_connectivity.assert_not_called()
+            finally:
+                graph.close()
+            driver.close.assert_called_once()
