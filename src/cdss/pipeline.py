@@ -14,7 +14,7 @@ from cdss.generate.llm import create_client, draft_steps, extractive_draft
 from cdss.graph.query import GraphClient, query_terms
 from cdss.guardrail.claims import recommendation_from_claims, split_claims, verify_claims
 from cdss.guardrail.nli import NLI
-from cdss.index.relevance import relevant_passages
+from cdss.index.relevance import diagnosis_search_text, normalize_search_text, relevant_passages
 from cdss.index.store import FaissStore
 from cdss.patient.mimic import build_card
 from cdss.schemas import MAX_TOP_K, Claim, ConsultResponse, Passage, PatientCard, Source
@@ -173,15 +173,15 @@ def consult_with_resources(
 
     encoder = _encoder()
     if query:
-        hits = store.search(encoder.encode_query(query), k)
-        passages = relevant_passages(query, [passage for passage, _score in hits])
+        hits = store.search(encoder.encode_query(normalize_search_text(query)), MAX_TOP_K)
+        passages = relevant_passages(query, [passage for passage, _score in hits])[:k]
     else:
         by_id: dict[str, Passage] = {}
         for diagnosis in patient.diagnoses[:3]:
-            focus = diagnosis.split(",", 1)[0].strip()
+            focus = diagnosis_search_text(diagnosis)
             if not focus:
                 continue
-            hits = store.search(encoder.encode_query(focus), k)
+            hits = store.search(encoder.encode_query(focus), MAX_TOP_K)
             for passage in relevant_passages(focus, [passage for passage, _score in hits]):
                 by_id.setdefault(passage.id, passage)
                 if len(by_id) >= k:

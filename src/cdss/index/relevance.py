@@ -6,18 +6,41 @@ from html import unescape
 from cdss.schemas import Passage
 
 _STOP = set("""
-about according across address affect analysis answer approach assess assessing available because
+about according across address affect analysis and answer approach assess assessing available because
 best can case clinical clinician clinicians consider consideration considerations could determine did does during evaluate
-evaluating evaluation evidence explain found from give have help how informs information manage
-management measure measures might need next option options outcome outcomes patient patients
-perform provide recommendation recommend report reported response result results review should
-show steps studies study systematic tell that the their them these this those treatment using what
+evaluating evaluation evidence explain for found from give have help how informs information literature manage
+management measure measured measures might need next option options outcome outcomes patient patients
+people perform provide recommendation recommend report reported response result results review say should
+show steps studies study systematic tell than that the their them there these this those treatment using what
 when where which while will with would work works
 """.split())
+
+_ESSENTIAL_HYPERTENSION = re.compile(
+    r"\b(?:unspecified\s+)?(?:essential(?:\s+\(primary\))?|primary(?:\s+arterial)?)\s+hypertension\b",
+    re.IGNORECASE,
+)
+_CODING_PREFIX = re.compile(r"^(?:other(?: specified| and unspecified)?|unspecified)\s+", re.IGNORECASE)
+_CODING_CLAUSE = re.compile(
+    r",\s*(?:unspecified(?: organism)?|organism unspecified|site not specified|not elsewhere classified)"
+    r"(?=\s*(?:,|$))",
+    re.IGNORECASE,
+)
+
+
+def normalize_search_text(text: str) -> str:
+    return _ESSENTIAL_HYPERTENSION.sub("essential hypertension", text)
+
+
+def diagnosis_search_text(diagnosis: str) -> str:
+    """Remove standalone coding qualifiers while keeping clinical details."""
+    text = normalize_search_text(diagnosis.strip())
+    text = _CODING_PREFIX.sub("", text)
+    return _CODING_CLAUSE.sub("", text).strip()
 
 
 def _terms(text: str) -> set[str]:
     normalized = re.sub(r"\bportal pulmonary\b", "portopulmonary", unescape(text.lower()))
+    normalized = normalize_search_text(normalized)
     tokens = re.findall(r"[a-z][a-z0-9]+", normalized)
     return {token.rstrip("s") if len(token) > 4 else token for token in tokens
             if token not in _STOP and len(token) > 2}

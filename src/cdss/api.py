@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from cdss.config import get_settings
+from cdss.index.relevance import diagnosis_search_text
 from cdss.patient.mimic import list_patients
 from cdss.pipeline import (
     ConsultResources,
@@ -53,6 +54,11 @@ def page():
 def patients_endpoint():
     try:
         patients = list_patients(get_settings().mimic_dir)
+        for patient in patients:
+            patient.focus_questions = {
+                diagnosis: f"What evidence is available for {diagnosis_search_text(diagnosis).lower()}?"
+                for diagnosis in patient.diagnoses
+            }
         return {"patients": [patient.model_dump() for patient in patients]}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

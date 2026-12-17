@@ -52,9 +52,9 @@ In your local `.env`, set `LLM_API_KEY`, `LLM_BASE_URL` (the provider's OpenAI-c
 
 Each suggestion is checked against the specific literature passage it cites. Unverified suggestions appear only in the evidence-check panel. If no suggestions pass, the UI reports that the retrieved literature did not support any. With no API key, the browser shows **Evidence excerpts** instead.
 
-For typed questions, dense retrieval is followed by a conservative terminology-overlap filter. If no passage passes, the app returns **No relevant evidence found** without calling the LLM. This filter can miss relevant passages written with different terminology; it is not a clinical relevance score.
+The consult searches up to 20 candidates per question or diagnosis, filters by terminology overlap, and keeps up to the requested number of passing passages. If no passage passes, the app returns **No relevant evidence found** without calling the LLM. This filter can miss relevant passages written with different terminology; it is not a clinical relevance score.
 
-Selecting a patient does not prefill a question. For a chart-only consult, retrieval searches the first three diagnoses separately. Use **Focus on …** to ask about one diagnosis, or **Load example** to load the verified question and demo chart together.
+Selecting a patient does not prefill a question. **Focus on …** fills an editable question for one diagnosis using search-friendly wording. Chart-only consults use the same wording to search the first three diagnoses separately. **Load example** still loads the rehearsed question and its demo chart together.
 
 ### Rehearse the demo consult
 

@@ -39,6 +39,7 @@ class PatientSummary(BaseModel):
     sex: str | None = None
     admission_type: str | None = None
     diagnoses: list[str] = Field(default_factory=list)
+    focus_questions: dict[str, str] = Field(default_factory=dict)
 
 
 class Claim(BaseModel):

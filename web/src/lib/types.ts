@@ -5,6 +5,7 @@ export interface PatientSummary {
   sex: string | null;
   admission_type: string | null;
   diagnoses: string[];
+  focus_questions?: Record<string, string>;
 }
 
 export interface Passage {

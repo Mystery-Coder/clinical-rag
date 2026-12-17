@@ -11,7 +11,7 @@ from cdss.api import app
 from cdss.config import get_settings
 from cdss.graph.query import GraphClient, GraphResult
 from cdss.pipeline import ConsultResources, consult
-from cdss.schemas import MedicationCheck, Passage, PatientCard
+from cdss.schemas import MedicationCheck, Passage, PatientCard, PatientSummary
 
 
 class StartupTest(unittest.TestCase):
@@ -24,6 +24,24 @@ class StartupTest(unittest.TestCase):
                 response = client.get("/health")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_patient_list_suggests_search_friendly_diagnosis_questions(self):
+        diagnoses = [
+            "Essential (primary) hypertension",
+            "Pneumonia, organism unspecified",
+            "Spinal stenosis, lumbar region, with neurogenic claudication",
+        ]
+        patient = PatientSummary(subject_id="demo", hadm_id="admission", diagnoses=diagnoses)
+        with patch("cdss.api.list_patients", return_value=[patient]):
+            response = TestClient(app).get("/patients")
+        self.assertEqual(response.status_code, 200)
+        row = response.json()["patients"][0]
+        self.assertEqual(row["diagnoses"], diagnoses)
+        self.assertEqual(row["focus_questions"], dict(zip(diagnoses, [
+            "What evidence is available for essential hypertension?",
+            "What evidence is available for pneumonia?",
+            "What evidence is available for spinal stenosis, lumbar region, with neurogenic claudication?",
+        ])))
 
 
 class LLMConsultTest(unittest.TestCase):
@@ -143,6 +161,35 @@ class LLMConsultTest(unittest.TestCase):
         self.assertEqual(result.evidence_status, "no_relevant_evidence")
         self.assertFalse(result.sources)
         self.create.assert_not_called()
+
+    def test_retrieval_filters_a_wider_pool_before_limiting_sources(self):
+        self.respond('{"steps": []}')
+        relevant = [passage.model_copy(update={"title": "Trial eligibility report"}) for passage in self.passages]
+        self.store.return_value.search.side_effect = lambda _vector, k: [
+            (self.passages[1].model_copy(update={"title": "Unrelated paper"}), 2.0),
+            (relevant[0], 1.0),
+            (relevant[1], 0.9),
+        ][:k]
+        result = consult("What does the literature say about eligibility for the trial?", k=1, settings=self.settings)
+        self.assertEqual(len(result.sources), 1)
+        self.assertEqual(result.sources[0].excerpt, self.passages[0].content)
+        self.create.assert_called_once()
+
+    def test_hypertension_diagnosis_aliases_retrieve_the_same_literature(self):
+        self.respond('{"steps": []}')
+        primary = self.passages[0].model_copy(update={"title": "Essential hypertension"})
+        secondary = self.passages[1].model_copy(update={"title": "Secondary hypertension"})
+        self.store.return_value.search.return_value = [(secondary, 2.0), (primary, 1.0)]
+        question = "What evidence is available for essential (primary) hypertension?"
+        chart = self.mock("cdss.pipeline.build_card")
+        chart.return_value = PatientCard(
+            subject_id="demo", hadm_id="admission", diagnoses=["Essential (primary) hypertension"],
+        )
+        for typed_question in (question, "Primary hypertension", None):
+            with self.subTest(question=typed_question):
+                result = consult(typed_question, subject_id="demo", settings=self.settings)
+                self.assertEqual([source.excerpt for source in result.sources], [primary.content])
+        self.assertTrue(self.create.called)
 
     def test_api_rejects_invalid_k(self):
         client = TestClient(app)

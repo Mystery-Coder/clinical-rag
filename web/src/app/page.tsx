@@ -327,7 +327,21 @@ export default function Home() {
                   </div>
                   {!!selectedPatient?.diagnoses.length && (
                     <div className="flex flex-wrap gap-2">
-                      {selectedPatient.diagnoses.map((diagnosis) => <button key={diagnosis} type="button" onClick={() => setQuestion(`What evidence is available for ${diagnosis.toLowerCase()}?`)} className="status-pill text-left hover:underline" data-tone="info">Focus on {diagnosis}</button>)}
+                      {selectedPatient.diagnoses.map((diagnosis) => {
+                        const focusQuestion = selectedPatient.focus_questions?.[diagnosis]
+                          ?? `What evidence is available for ${diagnosis.toLowerCase()}?`;
+                        return (
+                          <button
+                            key={diagnosis}
+                            type="button"
+                            onClick={() => setQuestion(focusQuestion)}
+                            className="status-pill text-left hover:underline"
+                            data-tone="info"
+                          >
+                            Focus on {diagnosis}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
