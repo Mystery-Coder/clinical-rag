@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import urlopen
+from xml.etree import ElementTree
 
 from cdss.schemas import Passage
 from cdss.textutil import chunk_content
@@ -89,3 +92,42 @@ def ingest_huggingface(terms: list[str], dest: Path, cap: int) -> int:
                     return cap
     _write(kept, dest)
     return len(kept)
+
+
+# Public PubMed records that fill gaps in the bundled historical corpus.
+CLINICAL_PMIDS = (
+    "26038619", "21986688",                         # Procedure-related vascular injury
+    "36375763", "11099239", "26780738", "34807722",  # Venous thrombosis and pulmonary embolism
+    "35378257", "38033089",                         # Heart failure and atrial fibrillation
+    "31573350",                                     # Community-acquired pneumonia
+    "38527522",                                     # Acute kidney injury in cirrhosis
+)
+
+
+def ingest_clinical_pubmed(dest: Path, cap: int) -> int:
+    ids = CLINICAL_PMIDS[:cap]
+    params = urlencode({"db": "pubmed", "id": ",".join(ids), "retmode": "xml"})
+    with urlopen(f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?{params}", timeout=20) as response:
+        root = ElementTree.parse(response).getroot()
+
+    by_pmid: dict[str, list[Passage]] = {}
+    for record in root.findall("./PubmedArticle/MedlineCitation"):
+        pmid = record.findtext("PMID", "")
+        article = record.find("Article")
+        if pmid not in ids or article is None:
+            continue
+        title = article.find("ArticleTitle")
+        content = "\n".join(" ".join("".join(part.itertext()).split())
+                            for part in article.findall("Abstract/AbstractText"))
+        if title is not None and content.strip():
+            by_pmid[pmid] = passages_from_row({
+                "id": f"clinical-{pmid}", "pmid": pmid,
+                "title": "".join(title.itertext()), "content": content,
+            })
+
+    missing = [pmid for pmid in ids if not by_pmid.get(pmid)]
+    if missing:
+        raise ValueError(f"PubMed did not return usable abstracts for: {', '.join(missing)}")
+    passages = [passage for pmid in ids for passage in by_pmid[pmid]][:cap]
+    _write(passages, dest)
+    return len(passages)

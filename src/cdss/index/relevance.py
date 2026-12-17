@@ -25,9 +25,16 @@ _CODING_CLAUSE = re.compile(
     r"(?=\s*(?:,|$))",
     re.IGNORECASE,
 )
+_DIAGNOSIS_ALIASES = {
+    "accidental puncture and laceration of a circulatory system organ or structure during a circulatory system procedure":
+        "iatrogenic vascular injury from a procedure",
+    "acute embolism and thrombosis of left iliac vein": "acute left iliac vein thrombosis",
+}
 
 
 def normalize_search_text(text: str) -> str:
+    for label, term in _DIAGNOSIS_ALIASES.items():
+        text = re.sub(rf"\b{re.escape(label)}\b", term, text, flags=re.IGNORECASE)
     return _ESSENTIAL_HYPERTENSION.sub("essential hypertension", text)
 
 
@@ -41,6 +48,7 @@ def diagnosis_search_text(diagnosis: str) -> str:
 def _terms(text: str) -> set[str]:
     normalized = re.sub(r"\bportal pulmonary\b", "portopulmonary", unescape(text.lower()))
     normalized = normalize_search_text(normalized)
+    normalized = re.sub(r"\binjuries\b", "injury", normalized)
     tokens = re.findall(r"[a-z][a-z0-9]+", normalized)
     return {token.rstrip("s") if len(token) > 4 else token for token in tokens
             if token not in _STOP and len(token) > 2}

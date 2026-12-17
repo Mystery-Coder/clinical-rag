@@ -9,21 +9,26 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from cdss.config import get_settings
-from cdss.ingest.pubmed import ingest_huggingface, ingest_local_jsonl
+from cdss.ingest.pubmed import ingest_clinical_pubmed, ingest_huggingface, ingest_local_jsonl
 from cdss.ingest.terms import diagnosis_terms
 from cdss.schemas import Passage
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare the PubMed corpus for indexing.")
-    parser.add_argument("--source", choices=("bundled", "stream"), default="bundled",
-                        help="Use the checked-in corpus and demo passage, or diagnosis-filter the MedRAG source.")
+    parser.add_argument("--source", choices=("bundled", "stream", "clinical"), default="bundled",
+                        help="Use bundled passages, diagnosis-filter MedRAG, or add PubMed clinical abstracts.")
     parser.add_argument("--cap", type=int, help="Maximum number of passages; defaults to PASSAGE_CAP.")
     args = parser.parse_args()
     settings = get_settings()
     cap = args.cap if args.cap is not None else settings.passage_cap
     if cap < 1:
         parser.error("--cap must be positive")
+    if args.source == "clinical":
+        dest = settings.passages_dir / "pubmed_clinical.jsonl"
+        count = ingest_clinical_pubmed(dest, cap)
+        print(f"Wrote {count} supplemental passages to {dest}")
+        return
     dest = settings.passages_dir / "pubmed.jsonl"
     if args.source == "bundled":
         paths = [settings.data_dir / name for name in ("pubmed_demo.jsonl", "pubmed_5000.jsonl")]

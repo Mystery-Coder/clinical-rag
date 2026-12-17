@@ -40,6 +40,8 @@ python scripts/eval_pubmedqa.py
 
 `ingest_pubmed.py` defaults to the checked-in corpus: the excerpt for the rehearsed case in `data/pubmed_demo.jsonl` followed by `data/pubmed_5000.jsonl`, in file order. It takes up to `PASSAGE_CAP` passages (500 by default). To use the diagnosis-filtered MedRAG stream instead, run `python scripts/ingest_pubmed.py --source stream --cap 5000`; it uses local `data/pubmed/chunk/` files if present and does not download the full corpus. Rebuild the index after changing the corpus.
 
+Run `python scripts/ingest_pubmed.py --source clinical` to add a small supplement of PubMed abstracts for procedure-related vascular injury, venous thrombosis, heart failure, atrial fibrillation, pneumonia, and acute kidney injury in cirrhosis. It writes a separate passage file using public PubMed IDs; patient records and consult questions are not sent to PubMed. Then rebuild the index.
+
 `load_graph.py` downloads PrimeKG nodes and edges, writes the clinical slice, and loads Neo4j when `NEO4J_PASSWORD` is set.
 
 `ingest_nice.py` needs `NICE_API_KEY`. `ingest_statpearls.py` reads `data/statpearls/chunk/*.jsonl` or `data/statpearls/raw/*.txt`. Rebuild the index after either one.

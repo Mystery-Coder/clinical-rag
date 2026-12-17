@@ -191,6 +191,20 @@ class LLMConsultTest(unittest.TestCase):
                 self.assertEqual([source.excerpt for source in result.sources], [primary.content])
         self.assertTrue(self.create.called)
 
+    def test_procedure_injury_question_finds_vascular_injury_literature(self):
+        self.respond('{"steps": []}')
+        vascular = self.passages[0].model_copy(update={
+            "title": "Iatrogenic percutaneous vascular injuries",
+            "content": "This review discusses vascular injuries from interventional procedures.",
+        })
+        self.store.return_value.search.return_value = [(vascular, 1.0)]
+        result = consult(
+            "What evidence is available for accidental puncture and laceration of a circulatory system "
+            "organ or structure during a circulatory system procedure?",
+            settings=self.settings,
+        )
+        self.assertEqual([source.excerpt for source in result.sources], [vascular.content])
+
     def test_api_rejects_invalid_k(self):
         client = TestClient(app)
         for value in (-1, 0, 21, 100000, "5"):
